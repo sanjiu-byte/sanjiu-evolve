@@ -38,3 +38,5 @@
 !LICENSE
 !references/资料保存.md
 !references/多聊天协作.md
+!scripts/check_prompt.py
+!tests/test_check_prompt.py

@@ -46,3 +46,5 @@
 !scripts/find_cases.py
 !tests/test_find_cases.py
 !references/按问题查案例.md
+!scripts/preflight.py
+!tests/test_preflight.py

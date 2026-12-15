@@ -54,13 +54,19 @@ def project_index(root, project):
     return item, windows, prefix
 
 
-def records(root, window, prefix):
+def records(root, window, prefix, *, byte_index=None):
     rows, ids = [], set()
     for name in window["logs"]:
         require(name.startswith(prefix), "对话不属于所选项目")
         path = checked_path(root, name, ".jsonl")
+        if byte_index is not None:
+            pos, fingerprint, offsets = 0, hashlib.sha256(), {}
         with path.open("rb") as stream:
             for line, data in enumerate(stream, 1):
+                if byte_index is not None:
+                    fingerprint.update(data)
+                    offsets[line] = (pos, len(data))
+                    pos += len(data)
                 if not data.strip():
                     continue
                 obj = json.loads(data)
@@ -77,6 +83,8 @@ def records(root, window, prefix):
                 require(obj["sha256"] == digest(data) and obj.get("bytes", len(data)) == len(data),
                         "原话长度或 SHA-256 不符")
                 rows.append(dict(obj, file=name, line=line))
+        if byte_index is not None:
+            byte_index[name] = (fingerprint.hexdigest(), offsets)
     require(len(rows) == window["count"] and
             (not rows or rows[-1]["id"] == window["through"]), "窗口记录数量或终点不符")
     return rows

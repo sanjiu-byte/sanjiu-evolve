@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
 from collections import defaultdict
 
 if __package__:
@@ -164,15 +163,17 @@ def store_index(path, data):
     raw = json.dumps(data, separators=(",", ":")).encode("ascii")
     path.parent.mkdir(parents=True, exist_ok=True)
     require(path.parent.resolve() == path.parent and not path.is_symlink(), "请指定独立的本机索引目录")
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".build-", delete=False) as f:
-        f.write(hashlib.sha256(raw).digest())
-        f.write(raw)
-        tmp = Path(f.name)
+    # On Windows os.access can report a writable directory even when the host
+    # denies creation. Try one exclusive create and let the reader fall back.
+    tmp = path.with_name(".build-" + os.urandom(16).hex())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(hashlib.sha256(raw).digest())
+            f.write(raw)
         os.replace(tmp, path)
     finally:
-        if tmp.exists():
-            tmp.unlink()
+        tmp.unlink(missing_ok=True)
 
 
 def open_index(path, key):

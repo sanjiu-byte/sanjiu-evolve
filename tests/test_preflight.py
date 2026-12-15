@@ -154,6 +154,28 @@ class FirstLook(unittest.TestCase):
             self.assertIn("不可写", answer["index"])
         self.assertEqual(list(self.cache.iterdir()), [])
 
+    def test_creation_denied_one_attempt_without_tempfile_retries(self):
+        with mock.patch.object(pf.os, "open", side_effect=PermissionError) as create:
+            p = self.open()
+            self.assertEqual(create.call_count, 1)
+            self.assertIn("不可写", p.state)
+            self.assertEqual(p.ask("先暂停", exact=True)["cases"][0]["hit"], "m7")
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_denied_replace_keeps_prior_cache_and_sees_new_text(self):
+        self.open()
+        cache = next(self.cache.glob("*.idx"))
+        prior = cache.read_bytes()
+        self.sample.append("user", "木笛从远处传来")
+        self.sample.flush()
+        with mock.patch.object(pf.os, "replace", side_effect=PermissionError):
+            p = self.open()
+            self.assertIn("不可写", p.state)
+            self.assertEqual(p.ask("木笛", exact=True)["matches"], 1)
+        self.assertEqual(list(self.cache.iterdir()), [cache])
+        self.assertEqual(prior, cache.read_bytes())
+        self.assertEqual(self.open().state, "已刷新")
+
     def test_cli_grouped_queries_exit_and_private_output(self):
         def cmd(*args):
             return subprocess.run([sys.executable, "-B", "-S", "-X", "utf8", str(Path(pf.__file__)),

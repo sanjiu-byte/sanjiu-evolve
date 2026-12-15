@@ -43,3 +43,6 @@
 !references/原话定位.md
 !scripts/source_ref.py
 !tests/test_source_ref.py
+!scripts/find_cases.py
+!tests/test_find_cases.py
+!references/按问题查案例.md

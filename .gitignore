@@ -48,3 +48,7 @@
 !references/按问题查案例.md
 !scripts/preflight.py
 !tests/test_preflight.py
+!references/交接核对.md
+!scripts/check_handoff.py
+!tests/test_handoff.py
+!tests/test_review.py

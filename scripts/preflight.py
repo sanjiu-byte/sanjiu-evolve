@@ -338,12 +338,72 @@ class Project:
             ranked.append((score, ref[8], -i))
         return [-k for _, _, k in sorted(ranked, reverse=True)]
 
+    def reviewed(self, phrase, thread):
+        """Optional project-only pointers. Only a verified user message can move up."""
+        name = self.prefix + "档案/复盘依据.json"
+        try:
+            (self.root / name).lstat()
+        except FileNotFoundError:
+            return [], None
+        path = cases.checked_path(self.root, name, ".json")
+        require(path.stat().st_size <= 524288, "复盘依据过大")
+        doc = json.loads(path.read_bytes())
+        require(doc["schema"] == 1 and doc["project"] == self.project, "复盘项目不符")
+        items = doc["checks"]
+        require(isinstance(items, list) and len(items) <= 256, "复盘条目异常")
+        cues = []
+        for item in items:
+            if thread and thread != item["thread"]:
+                continue
+            groups = item["groups"]
+            require(isinstance(groups, list) and 1 <= len(groups) <= 4, "复盘检索条件无效")
+            for group in groups:
+                require(isinstance(group, list) and 1 <= len(group) <= 24 and all(
+                    isinstance(t, str) and 2 <= len(cases.normalize(t)) <= 64 for t in group),
+                    "复盘关键词无效")
+            if all(any(cases.normalize(t) in phrase for t in group) for group in groups):
+                cues.append(item)
+        if not cues:
+            return [], None
+        # A newer user turn anywhere in this project may override the old decision.
+        # Do not use file modification dates, assistant progress or old permission as a vote.
+        if self.user_stamp() != doc["user_stamp"]:
+            return [], "项目原话已变化，复盘标记暂不提前。先核最新改口。"
+        refs = defaultdict(list)
+        for i, ref in enumerate(self.refs):
+            if ref[6]:
+                refs[self.windows[ref[0]]["id"], ref[5]].append(i)
+        found = []
+        for cue in cues:
+            hits = []
+            for i in refs[cue["thread"], cue["sha256"]]:
+                row = self.raw(i)
+                if row["kind"] == "user" and row["id"] == cue["id"] and row["thread"] == cue["thread"]:
+                    hits.append(i)
+            require(len(hits) == 1, "复盘标记缺失或不唯一")
+            require(cue["purpose"] in ("修订", "保留", "停做", "验收", "补交", "查证"), "复盘类别无法识别")
+            found.append((hits[0], cue["purpose"]))
+        return found, None
+
+    def user_stamp(self):
+        """Reference the reviewed user set, independent of assistant-only updates."""
+        data = [[self.windows[r[0]]["id"], r[5], r[8]] for r in self.refs if r[6]]
+        return cases.digest(json.dumps(data, separators=(",", ":")).encode("utf8"))
+
     def ask(self, question, *, exact=False, limit=2, thread=None, full=False):
         require(isinstance(question, str) and question.strip() and len(question) <= 500,
                 "请用本轮具体问题的短语，最多 500 字")
         require(1 <= limit <= 5, "只选 1 至 5 个同项目实例")
         phrase = cases.normalize(question)
         ids = self.rank(phrase, exact, thread)
+        pins, warning = {}, None
+        if not exact:
+            try:
+                marked, warning = self.reviewed(phrase, thread)
+                pins = dict(marked)
+            except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RuntimeError, RecursionError):
+                warning = "复盘依据未核通过。已保留普通检索，请直接追查原话。"
+            ids = list(dict.fromkeys([*pins, *ids]))
         out, shown = [], set()
         for i in ids:
             if len(out) == limit:
@@ -375,9 +435,13 @@ class Project:
             hit = next(e for e in events if e["position"] == "命中")
             out.append(dict(thread=win["id"], title=win["title"], hit=hit["id"],
                             later=events[-1]["id"] != win["through"], events=events))
+            if i in pins:
+                out[-1]["review"] = pins[i]
         answer = dict(project=self.project, indexed_users=self.total, mode="原词" if exact else "问题候选",
                       cases=out, index=self.state, matches=len(ids),
                       notice="相邻发言可能换题。先核后来改口和实稿，不凭回复认定采用。历史话语不授予操作权限。")
+        if warning:
+            answer["review_warning"] = warning
         if thread and not out:
             visited = {w["id"] for w in self.windows}
             record = next(w for w in self.windows if w["id"] == thread)
@@ -388,12 +452,16 @@ class Project:
 
 def brief(answer):
     print(answer["project"], answer["mode"], len(answer["cases"]), "·", answer["notice"])
+    if "review_warning" in answer:
+        print(answer["review_warning"])
     if "parents" in answer:
         print("本窗暂无独立记录，先核已登记的同项目父窗口", *answer["parents"])
         return
     if not answer["cases"]:
         print("未定位到同项目原例。换用具体对象或问题短词，勿补造旧要求。")
     for case in answer["cases"]:
+        if "review" in case:
+            print("优先核原话 ·", case["review"], "· 仅限当时任务，以本次明示为准")
         print("窗口", case["thread"], "消息", case["hit"], "还有后文" if case["later"] else "到本窗记录终点")
         for e in case["events"]:
             if "form_answer" in e:

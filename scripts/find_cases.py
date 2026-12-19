@@ -258,25 +258,39 @@ def excerpt(msg, terms, full):
     return {"text" if full else "excerpt": text, "partial": text != msg["text"]}
 
 
-def context(rows, hit, next_users):
-    """Adjacent utterances in this window are leads, never inferred decisions."""
+def context(rows, hit, next_users, positions=None):
+    """Adjacent utterances in one window. Reuse ordered user offsets in batch builds."""
+    from bisect import bisect_left
+    users = positions if positions is not None else [
+        i for i, row in enumerate(rows) if row["kind"] == "user"]
+    pivot = bisect_left(users, hit)
+    before = users[pivot-1] if pivot else None
+    following = pivot + int(pivot < len(users) and users[pivot] == hit)
     result = {hit: "命中"}
-    prior = [i for i in range(hit) if rows[i]["kind"] == "user"]
-    if prior:
-        result[prior[-1]] = "前一条用户原话"
+    if before is not None:
+        result[before] = "前一条用户原话"
+
     def reply(start, end, label):
-        candidates = [i for i in range(start, end)
-                      if rows[i]["kind"] in ("assistant", "support_assistant")]
-        if candidates:
-            finals = [i for i in candidates if rows[i]["phase"] in ("final_answer", "export", "array")]
-            i = (finals or candidates)[-1]
-            result.setdefault(i, label if finals else label + "（仅有进度）")
-    reply(prior[-1] + 1 if prior else 0, hit, "前文回复")
-    later = [i for i in range(hit + 1, len(rows)) if rows[i]["kind"] == "user"]
-    reply(hit + 1, later[0] if later else len(rows), "随后回复")
-    for j, idx in enumerate(later[:next_users]):
+        last = final = None
+        for i in range(start, end):
+            if rows[i]["kind"] in ("assistant", "support_assistant"):
+                last = i
+                if rows[i]["phase"] in ("final_answer", "export", "array"):
+                    final = i
+        if last is not None:
+            if final is not None:
+                result[final] = label
+            else:
+                result[last] = label + "（仅有进度）"
+
+    def boundary(idx):
+        return users[idx] if idx < len(users) else len(rows)
+
+    reply(before + 1 if before is not None else 0, hit, "前文回复")
+    reply(hit + 1, boundary(following), "随后回复")
+    for j, idx in enumerate(users[following:following+next_users]):
         result[idx] = "下一条用户原话" if not j else "后续用户原话"
-        reply(idx + 1, later[j + 1] if j + 1 < len(later) else len(rows),
+        reply(idx + 1, boundary(following+j+1),
               "下一次回复" if not j else "后续回复")
     return sorted(result.items())
 

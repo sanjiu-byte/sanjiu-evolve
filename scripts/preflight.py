@@ -241,6 +241,7 @@ class Project:
         for wi, w in enumerate(self.windows):
             byte_index = {}
             rows = cases.records(self.root, w, self.prefix, byte_index=byte_index)
+            positions = [j for j, r in enumerate(rows) if r["kind"] == "user"]
             offset = len(refs)
             file_numbers = {}
             for name in w["logs"]:
@@ -265,7 +266,7 @@ class Project:
                     termkeys.update("@" + t for t in concepts(text))
                     for term in termkeys:
                         post[term].append(len(refs))
-                    context = [[offset + j, label] for j, label in cases.context(rows, i, 1)]
+                    context = [[offset + j, label] for j, label in cases.context(rows, i, 1, positions)]
                     timestamp = row["time"] if re.match(r"^\d{4}-", row["time"]) else ""
                 refs.append([wi, p, start, size, row["line"], row["sha256"], context, boost, timestamp])
         require(len(refs) == self.item["records"], "原话数与导航不同")

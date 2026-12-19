@@ -149,5 +149,41 @@ class SourceRefTests(unittest.TestCase):
             ref.case(self.root, "入口.json", "甲")
 
 
+    def test_diagnose_shared_files_once(self):
+        self.table["tasks"].append(dict(self.task, name="另一项"))
+        self.save()
+        with mock.patch.object(ref, "stream_digest", wraps=ref.stream_digest) as calls:
+            report = ref.changes(self.root, "入口.json", "甲")
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(report["review"], [])
+        self.assertNotIn(self.first["text"], json.dumps(report, ensure_ascii=False))
+
+    def test_changes_do_not_refresh_stale_task(self):
+        self.task.update(files=["样张.txt"], file_sha256={"样张.txt": ref.digest(b"one")})
+        (self.root / "样张.txt").write_bytes(b"two")
+        self.save()
+        self.file.write_bytes(self.file.read_bytes() + b"\n")
+        before = self.file.read_bytes()
+        report = ref.changes(self.root, "入口.json", "甲")
+        self.assertEqual({r["path"] for r in report["review"]}, {self.name, "样张.txt"})
+        self.assertEqual(self.file.read_bytes(), before)
+        with self.assertRaises(ValueError):
+            ref.case(self.root, "入口.json", "甲", "选句")
+        self.assertEqual(len(ref.case(self.root, "入口.json", "甲", "选句", True)["records"]), 2)
+
+    def test_no_other_project_or_unverified_links(self):
+        with self.assertRaises(ValueError):
+            ref.changes(self.root, "入口.json", "乙")
+        self.task["refs"][0]["path"] = "../other.jsonl"
+        self.save()
+        self.assertEqual(ref.changes(self.root, "入口.json", "甲")["review"][0]["path"], "../other.jsonl")
+
+    def test_diagnose_bad_offset(self):
+        self.task["refs"][0]["offset"] = -1
+        self.task["refs"][0]["id"] = "wrong"
+        self.save()
+        self.assertTrue(ref.changes(self.root, "入口.json", "甲")["review"])
+
+
 if __name__ == "__main__":
     unittest.main()

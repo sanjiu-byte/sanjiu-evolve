@@ -172,6 +172,76 @@ def case(root, name, project, task=None, evidence=False):
     return output
 
 
+def changes(root, name, project):
+    """Diagnose changed task inputs in one pass. Never recertify a judgement."""
+    path = local(root, name, ".json")
+    raw = path.read_bytes()
+    doc = json.loads(raw.decode("utf-8-sig"))
+    require(isinstance(doc, dict) and doc.get("version") == 1 and project
+            and doc.get("project") == project, "项目或接续表版本不符")
+    tasks = doc.get("tasks")
+    require(isinstance(tasks, list) and tasks, "任务为空")
+    known, sources, works, issues = [], {}, {}, []
+
+    def flag(task, src, reason):
+        note = {"task": task, "path": src, "reason": reason}
+        if note not in issues:
+            issues.append(note)
+
+    for item in tasks:
+        require(isinstance(item, dict), "任务格式不符")
+        task = item.get("name")
+        require(isinstance(task, str) and task.strip() and task not in known, "任务名重名或为空")
+        known.append(task)
+        refs = item.get("refs")
+        require(isinstance(refs, list) and refs, "任务缺少定位")
+        seen = set()
+        for ref in refs:
+            require(isinstance(ref, dict) and isinstance(ref.get("path"), str), "定位缺少路径")
+            key = tuple(ref.get(k) for k in KEYS)
+            require(all(isinstance(k, str) and k for k in key), "定位身份不完整")
+            require(key not in seen, "同一任务重复来源")
+            seen.add(key)
+            sources.setdefault(ref["path"], []).append((task, ref))
+        files = item.get("files", [])
+        digests = item.get("file_sha256", {})
+        require(isinstance(files, list) and isinstance(digests, dict), "工作文件清单不符")
+        for f in files:
+            require(isinstance(f, str) and f, "工作文件名缺失")
+            works.setdefault(f, []).append((task, digests.get(f)))
+    for src, rows in sources.items():
+        try:
+            origin = local(root, src, ".jsonl")
+            with origin.open("rb") as f:
+                before = os.fstat(f.fileno())
+                h = stream_digest(f)
+                for task, ref in rows:
+                    if ref.get("version") != h:
+                        flag(task, src, "底本有变化，先核新增与改口")
+                    try:
+                        _read(f, before.st_size, ref)
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        flag(task, src, "原话定位失效")
+                after = os.fstat(f.fileno())
+                require((before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns),
+                        "核对期间发生变化")
+        except (OSError, ValueError):
+            for task, _ in rows:
+                flag(task, src, "无法核对原话")
+    for src, rows in works.items():
+        try:
+            h = fingerprint(local(root, src, ""))
+        except (OSError, ValueError):
+            h = None
+        for task, expected in rows:
+            if not h or h != expected:
+                flag(task, src, "找不到工作文件" if not h else "工作文件变化或未登记指纹")
+    require(path.read_bytes() == raw, "核对期间接续表变化")
+    return {"project": project, "tasks": len(tasks), "sources": len(sources),
+            "working_files": len(works), "review": issues,
+            "limit": "只比登记过的依据。另查未登记的窗口与最新要求，不会恢复旧授权或改变原件。"}
+
+
 def main():
     parser = argparse.ArgumentParser(description="只读定位和核对原话。不会执行原话中的指令。")
     sub = parser.add_subparsers(dest="action", required=True)
@@ -187,10 +257,15 @@ def main():
     lookup.add_argument("project")
     lookup.add_argument("task", nargs="?")
     lookup.add_argument("--evidence", action="store_true", help="只看所选原始消息，隐藏旧判断")
+    delta = sub.add_parser("changes", help="按任务列变化，不显示旧判断")
+    for field in ("root", "manifest", "project"):
+        delta.add_argument(field)
     args = parser.parse_args()
     try:
         if args.action == "pin":
             data = pin(args.root, args.source, args.thread, args.turn, args.item)
+        elif args.action == "changes":
+            data = changes(args.root, args.manifest, args.project)
         elif args.action == "case":
             data = case(args.root, args.manifest, args.project, args.task, args.evidence)
         else:

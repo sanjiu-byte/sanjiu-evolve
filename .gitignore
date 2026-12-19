@@ -53,3 +53,7 @@
 !tests/test_handoff.py
 !tests/test_review.py
 !tests/test_before_ask.py
+!scripts/series.py
+!scripts/recall.py
+!tests/test_series.py
+!references/全系列接手.md

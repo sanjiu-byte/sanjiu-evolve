@@ -54,7 +54,7 @@ def project_index(root, project):
     return item, windows, prefix
 
 
-def records(root, window, prefix, *, byte_index=None):
+def records(root, window, prefix, *, byte_index=None, index_only=False):
     rows, ids = [], set()
     for name in window["logs"]:
         require(name.startswith(prefix), "对话不属于所选项目")
@@ -82,7 +82,12 @@ def records(root, window, prefix, *, byte_index=None):
                 data = obj["text"].encode("utf-8")
                 require(obj["sha256"] == digest(data) and obj.get("bytes", len(data)) == len(data),
                         "原话长度或 SHA-256 不符")
-                rows.append(dict(obj, file=name, line=line))
+                # Index construction verifies every body but only needs user text.
+                # Keep response metadata for context ordering, fetch evidence on demand.
+                if index_only and obj["kind"] != "user":
+                    obj = {key: obj[key] for key in ("id", "kind", "phase", "sha256")}
+                obj.update(file=name, line=line)
+                rows.append(obj)
         if byte_index is not None:
             byte_index[name] = (fingerprint.hexdigest(), offsets)
     require(len(rows) == window["count"] and

@@ -26,6 +26,38 @@ BODY = "图片2和@图片3的两人按图1的姿势、表情、相对位置和�
 
 
 class PromptChecks(unittest.TestCase):
+    def test_reference_hints_ignore_list_and_preserve_relationships(self):
+        text = "图1 红色样品｜外形\n\n外形与图1一模一样。各处颜色分别按图1对应位置还原。"
+        self.assertEqual(guard.reference_notes(text), [])
+        self.assertEqual(guard.reference_notes(text, True), [])
+
+    def test_reference_hints_include_later_clauses_and_lines(self):
+        text = "图1 样品｜外形\n\n与图1完全一致。\n深蓝色的外壳，波浪形边缘。"
+        notes = guard.reference_notes(text)
+        self.assertEqual([n[:2] for n in notes], [(4, "色名或色值"), (4, "具体外形")])
+
+    def test_hair_style_and_negative_description(self):
+        text = "图1 人像｜发型\n\n复刻图1。保留高马尾，不要换成金色。"
+        self.assertEqual(len(guard.reference_notes(text)), 2)
+
+    def test_named_change_is_advisory_and_keeps_success(self):
+        text = "图1 物品｜轮廓\n\n轮廓与图1一致，按要求把新添的挂绳改成蓝色。"
+        guard.check_prompt(text, 1)
+        with mock.patch.object(Path, 'read_text', return_value=text):
+            with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+                self.assertEqual(guard.main(['draft.txt','--images','1','--match-reference']),0)
+        self.assertIn("明确的新要求", err.getvalue())
+        self.assertIn("第3行", err.getvalue())
+
+    def test_opt_in_for_less_common_wording(self):
+        text = "图1 盒子｜包装\r\n\r\n图1的包装，色值#224466。"
+        self.assertFalse(guard.reference_notes(text))
+        self.assertEqual(guard.reference_notes(text, True), [(3, "色名或色值", "#224466")])
+
+    def test_named_color_without_identity_request_remains_unaffected(self):
+        text = "图1 庭院｜场地\n\n图1的庭院，增加一把绿色长椅。"
+        self.assertFalse(guard.reference_notes(text))
+
     def test_mixed_formats_and_heading(self):
         for title in ("", "提示词\n", "提示词：", "提示词:\n\n"):
             with self.subTest(title=title):

@@ -57,3 +57,5 @@
 !scripts/recall.py
 !tests/test_series.py
 !references/全系列接手.md
+!scripts/read_screenshot.py
+!tests/test_read_screenshot.py

@@ -62,3 +62,6 @@
 !scripts/check_layout.py
 !references/换机与分区.md
 !tests/test_layout.py
+!references/长对话接手.md
+!scripts/continuity.py
+!tests/test_continuity.py

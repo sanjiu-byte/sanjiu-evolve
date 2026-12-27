@@ -1,5 +1,9 @@
 # 使用模拟与检查记录
 
+## v0.18.0 接手与确认检查
+
+使用[合成项目](tests/test_continuity.py)验证未选不生效、改版或缺证停用、撤回、一次性例外、交付凭据、依赖顺序、暂停和无关工作继续。运行 python -B -m unittest discover -s tests。实际项目另核原话与交付，结构检查不能替代使用者确认。
+
 ## v0.17.0 换机与分区核对
 
 [离线比对](references/换机与分区.md)使用合成布局验证重名、空区、置顶、独立区、未归类、不同来源、重复键和不完全分页。可运行 python -B -m unittest discover -s tests 和 python -I -B -S scripts/check_layout.py --自测。测试只证明生成的差异清单符合输入，不代表账号能导入聊天。

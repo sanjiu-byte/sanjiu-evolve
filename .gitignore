@@ -59,3 +59,6 @@
 !references/全系列接手.md
 !scripts/read_screenshot.py
 !tests/test_read_screenshot.py
+!scripts/check_layout.py
+!references/换机与分区.md
+!tests/test_layout.py

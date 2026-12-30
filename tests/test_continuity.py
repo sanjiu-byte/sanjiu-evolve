@@ -2,7 +2,7 @@
 from copy import deepcopy
 import unittest
 
-from scripts.continuity import candidates, check_wording, evaluate, pin, plan
+from scripts.continuity import assembly_status, candidates, check_wording, evaluate, pin, plan
 
 
 class Continuity(unittest.TestCase):
@@ -168,6 +168,84 @@ class Work(unittest.TestCase):
         for entries in ([a], [a, a], [a, self.task("b", needs=["a"])]):
             with self.assertRaises(ValueError):
                 plan(entries)
+
+
+class SameDelivery(unittest.TestCase):
+    def setUp(self):
+        self.sheet = {
+            "id": "brochure", "owner": "editor", "source": "request",
+            "target": "brochure.pdf", "state": "done",
+            "verified_target": "brochure.pdf", "evidence": "proof-6",
+            "assembly": {"target": "brochure.pdf", "sha256": "a"*64,
+                         "expected": [{"id": "title", "source": "m1", "revision": "r2"},
+                                      {"id": "note", "source": "m4", "revision": "r1"}],
+                         "checks": []}}
+        a = self.sheet["assembly"]
+        for item in a["expected"]:
+            a["checks"].append(dict(item, sha256=a["sha256"], target=a["target"],
+                                    evidence="checked-" + item["id"]))
+
+    def test_complete_check_does_not_modify_history(self):
+        before = deepcopy(self.sheet)
+        self.assertEqual(plan([self.sheet])["closed"], ["brochure"])
+        self.assertEqual(assembly_status(self.sheet)["matched"], ["title", "note"])
+        self.assertEqual(before, self.sheet)
+
+    def test_missing_check_keeps_dependent_open(self):
+        self.sheet["assembly"]["checks"].pop()
+        with self.assertRaises(ValueError):
+            plan([self.sheet])
+        self.sheet.update(state="verify", next="inspect page 2")
+        child = dict(id="publish", source="s", owner="a", target="b",
+                     state="open", needs=["brochure"], next="check link")
+        independent = dict(child, id="index", needs=[])
+        groups = plan([self.sheet, child, independent])
+        self.assertEqual(groups["blocked"], ["publish"])
+        self.assertEqual(groups["ready"], ["index"])
+        self.assertEqual(groups["verify"], ["brochure"])
+        self.assertEqual(assembly_status(self.sheet)["missing"], ["note"])
+
+    def test_wrong_object_revision_reference_or_digest(self):
+        for key, value in (("target", "preview"), ("revision", "old"),
+                           ("source", "old-approval"), ("sha256", "b"*64)):
+            with self.subTest(key=key):
+                obj = deepcopy(self.sheet)
+                obj["assembly"]["checks"][0][key] = value
+                self.assertEqual(assembly_status(obj)["recheck"], ["title"])
+                with self.assertRaises(ValueError):
+                    plan([obj])
+
+    def test_defective_inventory_fails_closed(self):
+        for corrupt in ("empty", "duplicate", "unknown", "wrong", "bad_sha", "no_evidence"):
+            with self.subTest(corrupt=corrupt):
+                row = deepcopy(self.sheet)
+                a = row["assembly"]
+                if corrupt == "empty":
+                    a["expected"].clear()
+                if corrupt == "duplicate":
+                    a["checks"].append(a["checks"][0])
+                if corrupt == "unknown":
+                    a["checks"][0]["id"] = "third"
+                if corrupt == "wrong":
+                    a["target"] = "other"
+                if corrupt == "bad_sha":
+                    a["sha256"] = "abc"
+                if corrupt == "no_evidence":
+                    a["checks"][0].pop("evidence")
+                with self.assertRaises(ValueError):
+                    plan([row])
+
+    def test_long_chain_duplicate_edges_and_cycle(self):
+        rows = [dict(id=str(n), owner="writer", source="s", target="x",
+                     state="open", needs=[str(n-1)]*2 if n else [], next="read")
+                for n in range(3000)]
+        self.assertEqual(plan(rows)["ready"], ["0"])
+        rows[0]["needs"] = ["2999"]
+        with self.assertRaises(ValueError):
+            plan(rows)
+        rows[0]["needs"] = ["unknown"]
+        with self.assertRaises(ValueError):
+            plan(rows)
 
 
 if __name__ == "__main__":

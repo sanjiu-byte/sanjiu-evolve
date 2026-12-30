@@ -36,6 +36,29 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def file_digest(path: Path) -> str:
+    """Stream a fresh hash of the complete file, including any trailing bytes."""
+    try:
+        if not path.is_file():
+            raise GuardError("missing_file", f"Input is not a regular file: {path}")
+        hasher = hashlib.sha256()
+        with path.open("rb") as stream:
+            before = os.fstat(stream.fileno())
+            block = memoryview(bytearray(min(256 * 1024, max(4096, before.st_size))))
+            while True:
+                n = stream.readinto(block)
+                if not n:
+                    break
+                hasher.update(block[:n])
+            after = path.stat()
+            fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
+            if any(getattr(before, k) != getattr(after, k) for k in fields):
+                raise GuardError("read_failed", f"File changed while reading: {path}")
+        return hasher.hexdigest()
+    except OSError as exc:
+        raise GuardError("read_failed", f"Cannot read file: {path} ({exc.__class__.__name__})") from exc
+
+
 def read_bytes(path: Path) -> bytes:
     try:
         if not path.is_file():
@@ -103,25 +126,41 @@ def read_dependency(path: Path) -> bytes:
         raise GuardError("dependency_unavailable", f"Declared dependency cannot be read: {path} ({exc.code}); prepare again after checking the source") from exc
 
 
+def dependency_digest(path: Path) -> str:
+    # Keep the small rules-file path compatible. Large supporting files stay streamed.
+    try:
+        small = path.stat().st_size <= 65536
+    except OSError:
+        small = False
+    if small:
+        return digest(read_dependency(path))
+    try:
+        return file_digest(path)
+    except GuardError as exc:
+        raise GuardError("dependency_unavailable", f"Declared dependency cannot be read: {path} ({exc.code}); prepare again after checking the source") from exc
+
+
 def freeze_dependencies(paths) -> list[dict]:
     # Keep the declared entry path so retargeting a symlink is also observable.
     unique_paths = dict.fromkeys(Path(os.path.abspath(path)) for path in paths)
-    return [{"path": str(path), "sha256": digest(read_dependency(path))} for path in unique_paths]
+    return [{"path": str(path), "sha256": dependency_digest(path)} for path in unique_paths]
 
 
 def verify_dependencies(records) -> list[Path]:
     if not isinstance(records, list):
         raise GuardError("invalid_session", "Invalid dependency inventory; prepare again")
     paths = []
+    seen = set()
     for record in records:
         if not isinstance(record, dict) or set(record) != {"path", "sha256"} or not all(isinstance(value, str) for value in record.values()):
             raise GuardError("invalid_session", "Invalid dependency record; prepare again")
         path = Path(record["path"])
         fingerprint = record["sha256"]
-        if not path.is_absolute() or path in paths or len(fingerprint) != 64 or any(char not in "0123456789abcdef" for char in fingerprint):
+        if not path.is_absolute() or path in seen or len(fingerprint) != 64 or any(char not in "0123456789abcdef" for char in fingerprint):
             raise GuardError("invalid_session", "Invalid dependency path or hash; prepare again")
-        if digest(read_dependency(path)) != fingerprint:
+        if dependency_digest(path) != fingerprint:
             raise GuardError("dependency_changed", f"Declared dependency changed: {path}; read current requirements and prepare a new session")
+        seen.add(path)
         paths.append(path)
     return paths
 
@@ -279,11 +318,11 @@ def load_session(path: str):
         frozen = read_bytes(session / filename)
         if digest(frozen) != manifest["snapshots"][filename] or digest(frozen) != source["sha256"]:
             raise GuardError("snapshot_changed", f"Frozen {name} changed; prepare a new session")
-        if digest(read_bytes(original)) != source["sha256"]:
+        if file_digest(original) != source["sha256"]:
             raise GuardError("source_changed", f"Original {name} changed; read current requirements and prepare a new session")
         data[name] = frozen
         source_paths.append(original.resolve())
-    if digest(read_bytes(session / "packet.md")) != manifest.get("packet_sha256"):
+    if file_digest(session / "packet.md") != manifest.get("packet_sha256"):
         raise GuardError("snapshot_changed", "Context packet changed; prepare a new session")
     validate_requirements(data["requirements"])
     spans = locate_spans(data["baseline"], data["scope"])

@@ -198,6 +198,25 @@ class EditGuardTests(unittest.TestCase):
                 self.assert_guard_error("dependency_unavailable", lambda: self.prepare([path]))
                 self.assertFalse(self.session.exists())
 
+    def test_large_dependency_changed_during_prepare_does_not_create_session(self):
+        attachment = self.root / "evidence.bin"
+        attachment.write_bytes(b"a" * 300001)
+        original_digest = guard.file_digest
+        changed = False
+
+        def replace_after_hash(path):
+            nonlocal changed
+            value = original_digest(path)
+            if path == attachment and not changed:
+                changed = True
+                attachment.write_bytes(b"b" * 300001)
+            return value
+
+        with mock.patch.object(guard, "file_digest", replace_after_hash):
+            self.assert_guard_error("dependency_changed", lambda: self.prepare([attachment]))
+        self.assertTrue(changed)
+        self.assertFalse(self.session.exists())
+
     def test_dependency_changed_during_prepare_does_not_create_session(self):
         rules = self.root / "项目要求.md"
         rules.write_bytes(b"original rule")
@@ -420,6 +439,28 @@ class EditGuardTests(unittest.TestCase):
         report = json.loads(completed.stdout)
         self.assertEqual(report["code"], "dependency_changed")
         self.assertEqual(report["semantic_check"], "not_evaluated")
+
+
+class StreamCheck(unittest.TestCase):
+    def test_binary_boundary_and_same_size_change(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "evidence.bin"
+            for size in (0, 1, 262143, 262144, 262145, 900003):
+                with self.subTest(size=size):
+                    payload = b"\xfe" * size
+                    source.write_bytes(payload)
+                    with mock.patch.object(Path, "read_bytes", side_effect=AssertionError):
+                        self.assertEqual(guard.file_digest(source), guard.digest(payload))
+                    if size:
+                        source.write_bytes(payload[:-1] + b"\xff")
+                        self.assertNotEqual(guard.file_digest(source), guard.digest(payload))
+
+    def test_missing_and_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            for item in (Path(d), Path(d) / "missing"):
+                with self.assertRaises(guard.GuardError) as err:
+                    guard.file_digest(item)
+                self.assertEqual(err.exception.code, "missing_file")
 
 
 if __name__ == "__main__":

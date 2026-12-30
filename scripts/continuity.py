@@ -130,6 +130,76 @@ def check_wording(sheet, anchors, draft):
     return result
 
 
+def sha256_label(value):
+    return isinstance(value, str) and len(value) == 64 and all(
+        ch in "0123456789abcdef" for ch in value)
+
+
+def assembly_status(row):
+    """Compare the expected edits with checks of one exact deliverable.
+
+    The operator supplies a reviewed list for this target. An evidence reference
+    points to a real observation, never a request to go and run a command.
+    Matching records do not imply the user accepted the result.
+    """
+    data = row["assembly"]
+    require(isinstance(data, dict) and label(row.get("target"))
+            and data.get("target") == row["target"]
+            and sha256_label(data.get("sha256")), "缺少本次交件的对象或指纹")
+    expected = data.get("expected")
+    checks = data.get("checks")
+    require(isinstance(expected, list) and expected and isinstance(checks, list),
+            "需列出当前要求及对应核对记录")
+    wanted = {}
+    for part in expected:
+        require(isinstance(part, dict) and label(part.get("id"))
+                and label(part.get("revision")) and label(part.get("source"))
+                and part["id"] not in wanted, "改动需唯一编号、版本和决定出处")
+        wanted[part["id"]] = part
+    seen = {}
+    for check in checks:
+        require(isinstance(check, dict) and label(check.get("id"))
+                and check["id"] in wanted and check["id"] not in seen
+                and label(check.get("revision")) and label(check.get("source"))
+                and label(check.get("target")) and sha256_label(check.get("sha256"))
+                and label(check.get("evidence")), "每项仅填一份可追溯的本次核对记录")
+        seen[check["id"]] = check
+    result = {"matched": [], "missing": [], "recheck": []}
+    for key, part in wanted.items():
+        record = seen.get(key)
+        if record is None:
+            bucket = "missing"
+        elif (record["target"] != row["target"] or record["sha256"] != data["sha256"]
+              or record["revision"] != part["revision"] or record["source"] != part["source"]):
+            bucket = "recheck"
+        else:
+            bucket = "matched"
+        result[bucket].append(key)
+    return result
+
+
+def check_dependencies(tasks):
+    """Count each edge once in each direction, even for a long chain."""
+    remaining = {}
+    followers = {key: [] for key in tasks}
+    for key, row in tasks.items():
+        needs = set(row.get("needs", []))
+        remaining[key] = len(needs)
+        for dep in needs:
+            require(dep in tasks, "缺少前置任务或依赖循环")
+            followers[dep].append(key)
+    ready = [key for key, count in remaining.items() if not count]
+    visited = 0
+    while ready:
+        key = ready.pop()
+        visited += 1
+        for child in followers[key]:
+            remaining[child] -= 1
+            if not remaining[child]:
+                ready.append(child)
+    require(visited == len(tasks), "缺少前置任务或依赖循环")
+
+
 def plan(rows):
     """Return runnable work; do not block everything on an undecided branch.
 
@@ -155,13 +225,13 @@ def plan(rows):
             require(label(r.get("next")), "未交项须写下一步或恢复条件")
         if r["state"] == "choose":
             require(label(r.get("assessment")) and label(r.get("question")), "辅助意见需要判断和反问")
+        if "assembly" in r:
+            assembly = assembly_status(r)
+            if r["state"] == "done":
+                require(not assembly["missing"] and not assembly["recheck"],
+                        "请先确认所有改动都在同一份交件中")
         tasks[r["id"]] = r
-    waiting = set(tasks)
-    while waiting:
-        roots = {k for k in waiting if all(s in tasks and s not in waiting
-                                           for s in tasks[k].get("needs", []))}
-        require(roots, "缺少前置任务或依赖循环")
-        waiting -= roots
+    check_dependencies(tasks)
     groups = {k: [] for k in ("ready", "choose", "pause", "blocked", "verify", "closed")}
     for key, r in sorted(tasks.items(), key=lambda e: (-e[1].get("priority", 0), e[0])):
         state = r["state"]
@@ -185,6 +255,9 @@ def main():
             result["wording"] = check_wording(data["sheet"], data["anchors"], data["draft"])
         if "work" in data:
             result["work"] = plan(data["work"])
+            if any("assembly" in r for r in data["work"]):
+                result["assembly"] = {r["id"]: assembly_status(r)
+                                      for r in data["work"] if "assembly" in r}
         sys.stdout.buffer.write((json.dumps(result, ensure_ascii=False) + "\n").encode("utf8"))
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError) as exc:
         print("Cannot verify continuity:", str(exc), file=sys.stderr)

@@ -1,5 +1,9 @@
 # 使用模拟与检查记录
 
+## v0.19.0 交件与小改核对
+
+[交件测试](tests/test_continuity.py)覆盖漏项、串版、错误对象、旧决定、重复记录及三千级依赖。[文件核验](tests/test_edit_guard.py)覆盖空文件、分段边界、等长改动和不可读位置。用 python -B -m unittest discover -s tests 复查。测试数据均为虚构，实际采用和验收仍回原件确认。
+
 ## v0.18.0 接手与确认检查
 
 使用[合成项目](tests/test_continuity.py)验证未选不生效、改版或缺证停用、撤回、一次性例外、交付凭据、依赖顺序、暂停和无关工作继续。运行 python -B -m unittest discover -s tests。实际项目另核原话与交付，结构检查不能替代使用者确认。

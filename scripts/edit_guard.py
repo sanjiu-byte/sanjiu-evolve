@@ -369,6 +369,46 @@ def render(args) -> dict:
     }
 
 
+def check_replacement(args) -> dict:
+    """Check a user-scoped literal change in two complete UTF-8 texts. Never write either."""
+    rule = parse_json(read_bytes(Path(args.rule)), "rule")
+    if (not isinstance(rule, dict) or set(rule) != {"baseline_sha256", "old", "new", "count"}
+            or type(rule["count"]) is not int or rule["count"] < 1
+            or not all(isinstance(rule[k], str) and rule[k] for k in ("old", "new"))
+            or rule["old"] == rule["new"]
+            or any("\ufeff" in rule[k] for k in ("old", "new"))):
+        raise GuardError("invalid_rule", "Use two different nonempty literals and a positive integer count")
+    baseline = read_bytes(Path(args.baseline))
+    fingerprint = digest(baseline)
+    if rule["baseline_sha256"] != fingerprint:
+        raise GuardError("stale_baseline", "The baseline does not match the rule")
+    decode(baseline, "baseline")
+    old, new = rule["old"].encode("utf-8"), rule["new"].encode("utf-8")
+    start = previous_end = matches = 0
+    while True:
+        offset = baseline.find(old, start)
+        if offset < 0:
+            break
+        if offset < previous_end:
+            raise GuardError("ambiguous_match", "Overlapping matches require explicit spans")
+        matches += 1
+        previous_end = offset + len(old)
+        start = offset + 1
+    if matches != rule["count"]:
+        raise GuardError("occurrence_count", "Source occurrence count differs from the rule")
+    candidate = read_bytes(Path(args.candidate))
+    decode(candidate, "candidate")
+    size = len(baseline) + matches * (len(new) - len(old))
+    # Check length first: a short file and a large expansion must not allocate the expansion.
+    ok = len(candidate) == size and candidate == baseline.replace(old, new)
+    return {
+        "status": "scope_preserved" if ok else "candidate_mismatch",
+        "baseline_sha256": fingerprint, "candidate_sha256": digest(candidate),
+        "occurrences": matches, "expected_bytes": size, "candidate_bytes": len(candidate),
+        "semantic_check": "not_evaluated",
+    }
+
+
 def check(args) -> dict:
     _, expected, changed, _, dependency_count = expected_output(args)
     candidate_path = Path(args.candidate).resolve()
@@ -405,13 +445,17 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--session", required=True)
         command.add_argument("--edits", required=True)
         command.add_argument("--output" if name == "render" else "--candidate", required=True)
+    replacement = commands.add_parser("check-replacement", help="Verify a literal replacement on a pinned text")
+    for flag in ("baseline", "candidate", "rule"):
+        replacement.add_argument("--" + flag, required=True)
     return root
 
 
 def main(argv=None) -> int:
     try:
         args = parser().parse_args(argv)
-        result = {"prepare": prepare, "render": render, "check": check}[args.command](args)
+        actions = {"prepare": prepare, "render": render, "check": check, "check-replacement": check_replacement}
+        result = actions[args.command](args)
         code = 1 if result["status"] == "candidate_mismatch" else 0
     except GuardError as exc:
         result = {"status": "error", "code": exc.code, "message": str(exc), "semantic_check": "not_evaluated"}

@@ -1,5 +1,9 @@
 # 使用模拟与检查记录
 
+## v0.20.0 只改指定内容
+
+[替换范围测试](tests/test_edit_guard.py)核验指定底稿和命中处数，覆盖同长改字、重叠匹配、换行、标记、斜线和文件末尾。用 python -B -m unittest discover -s tests 复查。示例均为虚构。
+
 ## v0.19.0 交件与小改核对
 
 [交件测试](tests/test_continuity.py)覆盖漏项、串版、错误对象、旧决定、重复记录及三千级依赖。[文件核验](tests/test_edit_guard.py)覆盖空文件、分段边界、等长改动和不可读位置。用 python -B -m unittest discover -s tests 复查。测试数据均为虚构，实际采用和验收仍回原件确认。

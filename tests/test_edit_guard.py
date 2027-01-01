@@ -463,5 +463,91 @@ class StreamCheck(unittest.TestCase):
                 self.assertEqual(err.exception.code, "missing_file")
 
 
+class ExactReplacementTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.args = argparse.Namespace(**{k: Path(root.name) / k for k in ("rule", "baseline", "candidate")})
+        self.original = b"\xef\xbb\xbf" + "木槿\\\r\n木槿\r\n".encode()
+        self.correct = self.original.replace("木槿".encode(), b"flower")
+        self.args.baseline.write_bytes(self.original)
+        self.args.candidate.write_bytes(self.correct)
+        self.write_rule()
+
+    def write_rule(self, **updates):
+        rule = dict(baseline_sha256=guard.digest(self.args.baseline.read_bytes()), old="木槿", new="flower", count=2)
+        self.args.rule.write_text(json.dumps(dict(rule, **updates)), encoding="utf-8")
+
+    def check(self):
+        return guard.check_replacement(self.args)
+
+    def test_explicit_literal_with_bom_and_mixed_width(self):
+        outcome = self.check()
+        self.assertEqual((outcome["status"], outcome["occurrences"]), ("scope_preserved", 2))
+        self.assertEqual(outcome["semantic_check"], "not_evaluated")
+        self.assertNotIn("flower", json.dumps(outcome))
+        self.assertEqual(self.args.baseline.read_bytes(), self.original)
+        self.assertEqual(self.args.candidate.read_bytes(), self.correct)
+
+    def test_missing_final_newline_bom_slash_and_equal_length_change(self):
+        for changed in [self.correct[3:], self.correct[:-2], self.correct.replace(b"\\", b""),
+                        self.correct.replace(b"\r\n", b"\n"), self.correct.replace(b"f", b"F", 1),
+                        self.original, self.correct + b" "]:
+            with self.subTest(size=len(changed)):
+                self.args.candidate.write_bytes(changed)
+                self.assertEqual(self.check()["status"], "candidate_mismatch")
+
+    def test_different_source_same_count(self):
+        self.args.baseline.write_bytes(b"?" + self.original)
+        with self.assertRaises(guard.GuardError) as err:
+            self.check()
+        self.assertEqual(err.exception.code, "stale_baseline")
+
+    def test_count_and_rule_format(self):
+        for changes in [dict(count=1), dict(count=True), dict(count=0), dict(count=2.0),
+                        dict(old=""), dict(new=""), dict(old="flower"), dict(old="\ufeff"),
+                        dict(extra=True), dict(old="not in text")]:
+            self.write_rule(**changes)
+            with self.assertRaises(guard.GuardError):
+                self.check()
+        self.args.rule.write_bytes(b'{"old":"a","old":"b"}')
+        with self.assertRaises(guard.GuardError) as err:
+            self.check()
+        self.assertEqual(err.exception.code, "duplicate_json_key")
+
+    def test_overlap_rejected_and_adjacent_literals_allowed(self):
+        self.args.baseline.write_bytes(b"ababa")
+        self.write_rule(old="aba", new="X", count=1)
+        with self.assertRaises(guard.GuardError) as err:
+            self.check()
+        self.assertEqual(err.exception.code, "ambiguous_match")
+        self.args.baseline.write_bytes(b"abab")
+        self.write_rule(old="ab", new="abab", count=2)
+        self.args.candidate.write_bytes(b"abababab")
+        self.assertEqual(self.check()["status"], "scope_preserved")
+
+    def test_invalid_utf8_input(self):
+        self.args.candidate.write_bytes(b"\xff")
+        with self.assertRaises(guard.GuardError) as err:
+            self.check()
+        self.assertEqual(err.exception.code, "invalid_utf8")
+
+    def test_command_exits_and_read_only(self):
+        args = [sys.executable, "-B", str(SCRIPT), "check-replacement"]
+        for k in ("baseline", "rule", "candidate"):
+            args.extend(["--" + k, str(getattr(self.args, k))])
+        for expected in (0, 1, 2):
+            if expected == 1:
+                self.args.candidate.write_bytes(self.correct + b".")
+            if expected == 2:
+                self.write_rule(count=7)
+            actual = subprocess.run(args, capture_output=True, timeout=20)
+            self.assertEqual(actual.returncode, expected, actual.stderr)
+            self.assertNotIn(b"flower", actual.stdout)
+            self.assertEqual(json.loads(actual.stdout)["semantic_check"], "not_evaluated")
+        self.assertEqual(self.args.baseline.read_bytes(), self.original)
+        self.assertEqual(self.args.candidate.read_bytes(), self.correct + b".")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
